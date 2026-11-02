@@ -10,7 +10,7 @@
 ██║  ██║██║  ██║██║██║  ██║██████╔╝██║ ╚████║███████╗
 ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝╚═╝  ╚═╝╚═════╝ ╚═╝  ╚═══╝╚══════╝
 
-        Diagrama y documentación de proyectos          by Hex (@RemiH06)          version 0.1.0
+        Diagrama y documentación de proyectos          by RemLam (@RemiH06)          version 0.1.0
 ```
 
 ![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg?style=for-the-badge)
@@ -163,4 +163,4 @@ licencia.
 
 ## 👤 Autoría
 
-by Hex ([@RemiH06](https://github.com/RemiH06))
+by RemLam ([@RemiH06](https://github.com/RemiH06))
