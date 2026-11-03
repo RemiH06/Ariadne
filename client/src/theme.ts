@@ -280,6 +280,14 @@ const HOST_VARS = { bg: "--ariadne-bg", text: "--ariadne-text", accent: "--ariad
  * en orden si el anfitrión no define `--ariadne-accent`. */
 const ACCENT_GUESSES = ["--accent", "--color-accent", "--accent-color", "--primary", "--color-primary", "--brand", "--link", "--link-color"];
 
+/** Igual para el texto. Se prueban antes que el `color` heredado porque
+ * una variable no se anima: si el anfitrión hace transición de `color` al
+ * cambiar de tema, el `color` heredado da un gris intermedio durante la
+ * transición (y en una página cargada, con WebGL por ejemplo, la
+ * transición puede tardar bastante más que su duración nominal), mientras
+ * que la variable ya tiene el valor final. */
+const TEXT_GUESSES = ["--text", "--color-text", "--text-color", "--fg", "--foreground", "--color-fg"];
+
 /** Lee el tema del documento que contiene a este iframe. Solo funciona
  * con el mismo origen (GitHub Pages, un servidor local): desde `file://`
  * o desde otro dominio el navegador bloquea `frameElement` y se devuelve
@@ -313,7 +321,15 @@ export function readHostTheme(): BaseTheme | null {
     bg = scheme.includes("dark") && !scheme.includes("light") ? "#121212" : "#fbfbfd";
   }
 
-  const text = normalizeColor(cssVar(HOST_VARS.text) || frameStyle.color)?.hex;
+  let text = normalizeColor(cssVar(HOST_VARS.text))?.hex;
+  for (const name of TEXT_GUESSES) {
+    if (text) break;
+    const guess = normalizeColor(cssVar(name));
+    // Una variable con ese nombre que no contrasta con el fondo no es el
+    // color del texto (o es de otro componente): se ignora.
+    if (guess && contrastRatio(guess.hex, bg) >= 4.5) text = guess.hex;
+  }
+  text ??= normalizeColor(frameStyle.color)?.hex;
   let accent = normalizeColor(cssVar(HOST_VARS.accent))?.hex;
   for (const name of ACCENT_GUESSES) {
     if (accent) break;
@@ -356,16 +372,22 @@ export function watchTheme(config: RenderConfig, onChange: (p: Palette) => void)
   if (config.html.theme === "dark" || config.html.theme === "light") return;
   let hostOverride: BaseTheme | null = null;
   let lastKey = "";
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timers: Array<ReturnType<typeof setTimeout>> = [];
+  const apply = () => {
+    const palette = resolvePalette(config, hostOverride);
+    const key = JSON.stringify(palette);
+    if (key === lastKey) return;
+    lastKey = key;
+    onChange(palette);
+  };
+  // Dos lecturas: una casi inmediata y otra cuando ya terminaron las
+  // transiciones de color del anfitrión. Muchos sitios animan `color` y
+  // `background` al cambiar de tema (Sulfur, 0.25 s): leer solo al
+  // principio captura un gris intermedio, que puede no pasar el contraste
+  // y hacer caer el texto al preset.
   const refresh = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      const palette = resolvePalette(config, hostOverride);
-      const key = JSON.stringify(palette);
-      if (key === lastKey) return;
-      lastKey = key;
-      onChange(palette);
-    }, 60);
+    timers.forEach(clearTimeout);
+    timers = [setTimeout(apply, 60), setTimeout(apply, 700)];
   };
   lastKey = JSON.stringify(resolvePalette(config, null));
 
@@ -379,6 +401,11 @@ export function watchTheme(config: RenderConfig, onChange: (p: Palette) => void)
       observer.observe(hostDoc.documentElement, opts);
       if (hostDoc.body) observer.observe(hostDoc.body, opts);
       hostDoc.defaultView?.matchMedia("(prefers-color-scheme: light)").addEventListener("change", refresh);
+      // Cuando termina una transición de color del anfitrión: la lectura
+      // de los 700 ms puede llegar antes si la página va cargada.
+      hostDoc.addEventListener("transitionend", (event: TransitionEvent) => {
+        if (/color|background/.test(event.propertyName)) refresh();
+      });
     }
   } catch {
     // otro origen: solo queda postMessage

@@ -305,8 +305,10 @@ fn extract_elixir_imports(content: &str) -> Vec<String> {
 
 fn extract_haskell_imports(content: &str) -> Vec<String> {
     let mut specs = Vec::new();
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
+    // Sin comentarios: un `import` dentro de `{- ... -}` (código comentado)
+    // no es una dependencia real.
+    for masked in crate::extractor::classes::mask_haskell_source(content) {
+        let line = masked.trim();
         let Some(rest) = line.strip_prefix("import ") else { continue };
         let rest = rest.strip_prefix("qualified ").unwrap_or(rest).trim();
         let end = rest.find([' ', '(']).unwrap_or(rest.len());
@@ -716,10 +718,24 @@ fn camel_to_snake(s: &str) -> String {
 }
 
 /// Haskell: `Foo.Bar` -> `Foo/Bar.hs` (sin cambio de mayúsculas, a
-/// diferencia de Elixir) bajo alguna de las carpetas fuente detectadas
-/// (`src/`, o la raíz del proyecto como respaldo).
-pub fn resolve_haskell_absolute(specifier: &str, source_roots: &[String], known_ids: &HashSet<&str>) -> Option<String> {
+/// diferencia de Elixir). Primero bajo cada carpeta ancestro del archivo
+/// que importa, de la más cercana a la más lejana: Cabal deja poner
+/// módulos en cualquier carpeta fuente (`hs-source-dirs: app`), y un
+/// `import Clipboard` desde `app/Main.hs` vive en `app/Clipboard.hs`.
+/// Después, las carpetas fuente detectadas (`src/`, y la raíz del proyecto
+/// como respaldo), que cubren el caso de `test/` importando de `src/`.
+/// Limitación: no lee el `.cabal`; un módulo homónimo en una carpeta
+/// ancestro gana sobre el de la carpeta fuente declarada.
+pub fn resolve_haskell_absolute(specifier: &str, importer: &str, source_roots: &[String], known_ids: &HashSet<&str>) -> Option<String> {
     let path_part = specifier.replace('.', "/");
+    let mut dir = parent_dir(importer);
+    while dir != "." {
+        let candidate = format!("{dir}/{path_part}.hs");
+        if known_ids.contains(candidate.as_str()) {
+            return Some(candidate);
+        }
+        dir = parent_dir(&dir);
+    }
     for root in source_roots {
         let combined = if root == "." { path_part.clone() } else { format!("{root}/{path_part}") };
         let candidate = format!("{combined}.hs");
@@ -1186,8 +1202,26 @@ const mod = await import('./lazy');
         let mut known = HashSet::new();
         known.insert("src/MyApp/Utils.hs");
         let roots = vec!["src".to_string()];
-        let resolved = resolve_haskell_absolute("MyApp.Utils", &roots, &known);
+        let resolved = resolve_haskell_absolute("MyApp.Utils", "test/Spec.hs", &roots, &known);
         assert_eq!(resolved.as_deref(), Some("src/MyApp/Utils.hs"));
+    }
+
+    #[test]
+    fn resolves_haskell_module_in_importer_source_dir() {
+        // Sulfur: `hs-source-dirs: app`, sin carpeta `src` para ese módulo.
+        let mut known = HashSet::new();
+        known.insert("app/Clipboard.hs");
+        let roots = vec!["src".to_string(), ".".to_string()];
+        let resolved = resolve_haskell_absolute("Clipboard", "app/Main.hs", &roots, &known);
+        assert_eq!(resolved.as_deref(), Some("app/Clipboard.hs"));
+    }
+
+    #[test]
+    fn haskell_imports_inside_block_comments_are_ignored() {
+        let content = "import Data.List\n{- import Viejo.Modulo\n-}\nimport Data.Map -- comentario\n";
+        let specs = extract_imports("haskell", content);
+        let found: Vec<&str> = specs.iter().map(|s| s.specifier.as_str()).collect();
+        assert_eq!(found, vec!["Data.List", "Data.Map"]);
     }
 
     // --- Julia ---

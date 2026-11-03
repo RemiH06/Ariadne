@@ -433,7 +433,7 @@ pub fn build_graph(root: &Path, project_name: &str, ignore_cfg: &IgnoreConfig) -
                         "php" => nearest_ancestor(&php_manifests, &file_dir)
                             .and_then(|(dir, psr4)| resolve_php_absolute(&import_ref.specifier, psr4, dir, &known_ids)),
                         "elixir" => resolve_elixir_absolute(&import_ref.specifier, &elixir_lib_roots, &known_ids),
-                        "haskell" => resolve_haskell_absolute(&import_ref.specifier, &haskell_source_roots, &known_ids),
+                        "haskell" => resolve_haskell_absolute(&import_ref.specifier, &node.id, &haskell_source_roots, &known_ids),
                         "javascript" | "typescript" => nearest_ancestor(&ts_configs, &file_dir)
                             .and_then(|(_, config)| resolve_ts_alias(&import_ref.specifier, config, &known_ids)),
                         _ => None,

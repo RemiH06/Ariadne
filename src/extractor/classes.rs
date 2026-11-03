@@ -1085,7 +1085,12 @@ fn scan_elixir_module_body(body_lines: &[&str]) -> (Vec<String>, Vec<String>) {
 // ---------------------------------------------------------------------
 
 fn extract_haskell_classes(content: &str) -> Vec<ClassInfo> {
-    let lines: Vec<&str> = content.lines().collect();
+    // Se trabaja sobre el fuente sin comentarios ni strings (ver
+    // `mask_haskell_source`): un comentario Haddock dentro de un record
+    // (`-- ^ ...`) trae comas que partían el record en "campos" de prosa, y
+    // las llaves de `{- ... -}` se confundían con las del record.
+    let masked = mask_haskell_source(content);
+    let lines: Vec<&str> = masked.iter().map(String::as_str).collect();
     let mut classes = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -1113,11 +1118,18 @@ fn extract_haskell_classes(content: &str) -> Vec<ClassInfo> {
 }
 
 /// Busca `{ campo :: Tipo, ... }` empezando en la línea `start` o en las
-/// pocas líneas siguientes (records cortos de una o pocas líneas — el caso
-/// común; uno muy largo/multilínea con formato inusual no se reconoce).
+/// pocas líneas siguientes (records cortos de una o pocas líneas, el caso
+/// común; uno con la llave muy abajo del `data` no se reconoce). La
+/// búsqueda no sale de la declaración: se corta en la siguiente línea en
+/// columna 0, si no un `data` sin record (`data Seen` seguido de
+/// constructores) se quedaba con los campos de la declaración de abajo.
+/// Espera líneas ya enmascaradas (`mask_haskell_source`).
 fn find_haskell_record_fields(lines: &[&str], start: usize) -> Vec<String> {
     let search_limit = (start + 4).min(lines.len());
-    let Some(open_line) = (start..search_limit).find(|&li| lines[li].contains('{')) else {
+    let decl_end = (start + 1..search_limit)
+        .find(|&li| !lines[li].trim().is_empty() && indent_of(lines[li]) == 0)
+        .unwrap_or(search_limit);
+    let Some(open_line) = (start..decl_end).find(|&li| lines[li].contains('{')) else {
         return Vec::new();
     };
     let close_line = braced_body_end(lines, open_line);
@@ -1134,6 +1146,86 @@ fn find_haskell_record_fields(lines: &[&str], start: usize) -> Vec<String> {
             .filter_map(|part| part.split("::").next().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string))
             .collect(),
     )
+}
+
+/// Enmascara comentarios y strings de Haskell con espacios, conservando
+/// líneas y largos (mismo contrato que `mask_source`, que es para la
+/// sintaxis de C y no sirve aquí). Cubre:
+/// - `{- ... -}`, anidables y de varias líneas (los pragmas `{-# ... #-}`
+///   también caen aquí, no aportan nada al extractor);
+/// - `--` hasta fin de línea, solo si los guiones no son parte de un
+///   operador (`-->`, `|--` no son comentarios);
+/// - strings `"..."` con escapes.
+/// Limitaciones: no reconoce literales de carácter (`'{'` se queda; el
+/// apóstrofo también es parte de identificadores como `x'`, distinguirlos
+/// pide un lexer real) ni strings multilínea con `\` al final de la línea.
+pub(crate) fn mask_haskell_source(content: &str) -> Vec<String> {
+    const SYMBOL: &str = "!#$%&*+./<=>?@\\^|~:";
+    let mut depth = 0usize;
+    content
+        .lines()
+        .map(|line| {
+            let chars: Vec<char> = line.chars().collect();
+            let mut out = String::with_capacity(line.len());
+            let mut in_string = false;
+            let mut i = 0;
+            while i < chars.len() {
+                let c = chars[i];
+                let next = chars.get(i + 1).copied();
+                if depth > 0 {
+                    if c == '{' && next == Some('-') {
+                        depth += 1;
+                        out.push_str("  ");
+                        i += 2;
+                    } else if c == '-' && next == Some('}') {
+                        depth -= 1;
+                        out.push_str("  ");
+                        i += 2;
+                    } else {
+                        out.push(' ');
+                        i += 1;
+                    }
+                    continue;
+                }
+                if in_string {
+                    if c == '\\' && next.is_some() {
+                        out.push_str("  ");
+                        i += 2;
+                        continue;
+                    }
+                    if c == '"' {
+                        in_string = false;
+                    }
+                    out.push(' ');
+                    i += 1;
+                    continue;
+                }
+                if c == '{' && next == Some('-') {
+                    depth = 1;
+                    out.push_str("  ");
+                    i += 2;
+                    continue;
+                }
+                if c == '-' && next == Some('-') {
+                    let run = chars[i..].iter().take_while(|&&ch| ch == '-').count();
+                    let after = chars.get(i + run).copied();
+                    let prev = if i > 0 { chars.get(i - 1).copied() } else { None };
+                    let part_of_operator =
+                        after.is_some_and(|ch| SYMBOL.contains(ch)) || prev.is_some_and(|ch| SYMBOL.contains(ch));
+                    if !part_of_operator {
+                        out.extend(std::iter::repeat(' ').take(chars.len() - i));
+                        break;
+                    }
+                }
+                if c == '"' {
+                    in_string = true;
+                }
+                out.push(c);
+                i += 1;
+            }
+            out
+        })
+        .collect()
 }
 
 fn scan_haskell_class_signatures(body_lines: &[&str]) -> Vec<String> {
@@ -1499,6 +1591,30 @@ mod tests {
         assert_eq!(names(&classes), vec!["Foo"]);
         assert_eq!(classes[0].attributes, vec!["fooX", "fooY"]);
         assert!(classes[0].methods.is_empty());
+    }
+
+    #[test]
+    fn haskell_record_ignores_haddock_and_block_comments() {
+        // Caso real (Sulfur, Vault.hs): un `-- ^` con comas dentro del
+        // record se partía en campos de prosa.
+        let content = "data Vault = Vault\n  { vaultFormat :: Int\n  , vaultIndex :: ByteString\n  -- ^ SHA-256 de cada blob, en orden, sellado: borrar,\n  -- reordenar o reinsertar deja de coincidir.\n  , vaultEntries :: [ByteString] {- lista, en orden -}\n  }\n";
+        let classes = extract_classes("haskell", content);
+        assert_eq!(classes[0].attributes, vec!["vaultFormat", "vaultIndex", "vaultEntries"]);
+    }
+
+    #[test]
+    fn haskell_data_without_record_does_not_steal_next_fields() {
+        let content = "data Seen\n  = Fresh\n  | Stale\nnewtype Key = Key { unKey :: Int }\n";
+        let classes = extract_classes("haskell", content);
+        assert_eq!(names(&classes), vec!["Seen", "Key"]);
+        assert!(classes[0].attributes.is_empty());
+        assert_eq!(classes[1].attributes, vec!["unKey"]);
+    }
+
+    #[test]
+    fn haskell_operator_dashes_are_not_comments() {
+        let masked = mask_haskell_source("x = a --> b -- comentario, con coma");
+        assert_eq!(masked[0].trim_end(), "x = a --> b");
     }
 
     #[test]
