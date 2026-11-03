@@ -1,6 +1,6 @@
 mod template;
 
-use crate::config::{FilterConfig, HtmlConfig};
+use crate::config::{FilterConfig, HtmlConfig, PinnedColors};
 use crate::schema::Graph;
 use anyhow::Result;
 use serde::Serialize;
@@ -17,6 +17,9 @@ struct ClientRenderConfig<'a> {
     title: &'a str,
     html: &'a HtmlConfig,
     filters: &'a FilterConfig,
+    /// Lo que el usuario fijó a mano: el cliente lo respeta por encima del
+    /// tema del anfitrión y de la paleta derivada (ver `theme.ts`).
+    pinned: PinnedColors,
 }
 
 pub fn render_html(
@@ -30,6 +33,7 @@ pub fn render_html(
         title,
         html: html_cfg,
         filters,
+        pinned: html_cfg.pinned(),
     };
     let config_json = serde_json::to_string(&render_config)?;
 
@@ -41,11 +45,6 @@ pub fn render_html(
 
     Ok(template::render(template::TemplateInput {
         title,
-        background: &html_cfg.background,
-        text_color: &html_cfg.text_color,
-        link_color: &html_cfg.link_color,
-        accent: &html_cfg.colors.default,
-        colors: &html_cfg.colors,
         favicon_data_uri: &favicon_data_uri,
         icon_defs,
         graph_json: &graph_json,

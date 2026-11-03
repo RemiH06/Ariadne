@@ -13,7 +13,7 @@ formats = ["html"]
 dir = "./docs"
 
 [output.html]
-theme = "dark"
+theme = "auto"
 background = "#1e1e2e"
 link_color = "#585b70"
 text_color = "#cdd6f4"

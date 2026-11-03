@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -101,9 +102,13 @@ pub struct HtmlConfig {
 }
 
 impl Default for HtmlConfig {
+    /// `theme = "auto"`: el cliente toma los colores del documento que lo
+    /// embebe (o la preferencia claro/oscuro del sistema si va suelto). Los
+    /// colores de abajo son el preset oscuro y sirven de referencia para
+    /// saber qué campos personalizó el usuario (ver `pinned`).
     fn default() -> Self {
         Self {
-            theme: "dark".to_string(),
+            theme: "auto".to_string(),
             background: "#1e1e2e".to_string(),
             link_color: "#585b70".to_string(),
             text_color: "#cdd6f4".to_string(),
@@ -151,6 +156,43 @@ impl HtmlConfig {
     /// `theme = "light"` sin tocar el resto de campos no cambiaba nada,
     /// porque `#[serde(default)]` ya los había llenado con los valores
     /// oscuros antes de que este método corriera.
+    /// Campos que el usuario personalizó: los que no coinciden con ninguno
+    /// de los dos presets. Solo esos viajan al cliente como fijos; el resto
+    /// se deriva en vivo del tema resuelto, así un conf.ariadne viejo que
+    /// copió los valores por defecto no congela la paleta.
+    pub fn pinned(&self) -> PinnedColors {
+        let dark = Self::default();
+        let light = Self::light_preset();
+        let custom = |value: &str, a: &str, b: &str| -> Option<String> {
+            let v = value.trim().to_ascii_lowercase();
+            (v != a.to_ascii_lowercase() && v != b.to_ascii_lowercase()).then(|| value.trim().to_string())
+        };
+        let as_map = |c: &ColorsConfig| -> BTreeMap<String, String> {
+            match serde_json::to_value(c) {
+                Ok(serde_json::Value::Object(m)) => m
+                    .into_iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+                    .collect(),
+                _ => BTreeMap::new(),
+            }
+        };
+        let (mine, dark_c, light_c) = (as_map(&self.colors), as_map(&dark.colors), as_map(&light.colors));
+        let colors = mine
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let a = dark_c.get(&k).map(String::as_str).unwrap_or("");
+                let b = light_c.get(&k).map(String::as_str).unwrap_or("");
+                custom(&v, a, b).map(|v| (k, v))
+            })
+            .collect();
+        PinnedColors {
+            background: custom(&self.background, &dark.background, &light.background),
+            text_color: custom(&self.text_color, &dark.text_color, &light.text_color),
+            link_color: custom(&self.link_color, &dark.link_color, &light.link_color),
+            colors,
+        }
+    }
+
     pub fn apply_theme_preset(&mut self) {
         let dark = Self::default();
         let preset = match self.theme.as_str() {
@@ -170,6 +212,19 @@ impl HtmlConfig {
             self.colors = preset.colors;
         }
     }
+}
+
+/// Ver `HtmlConfig::pinned`. Espejo de `PinnedColors` en
+/// `client/src/types.ts`.
+#[derive(Debug, Serialize, Clone, Default)]
+pub struct PinnedColors {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_color: Option<String>,
+    pub colors: BTreeMap<String, String>,
 }
 
 /// Colores por `NodeType` (default/directory/file/...) y por `category` de
@@ -302,4 +357,30 @@ pub struct DocPageConfig {
     /// carpeta de salida del HTML) o absoluta, lo que tenga sentido para
     /// dónde vive esa documentación.
     pub url: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_are_not_pinned() {
+        for cfg in [HtmlConfig::default(), HtmlConfig::light_preset()] {
+            let pinned = cfg.pinned();
+            assert!(pinned.background.is_none() && pinned.text_color.is_none() && pinned.link_color.is_none());
+            assert!(pinned.colors.is_empty());
+        }
+    }
+
+    #[test]
+    fn custom_fields_are_pinned() {
+        let mut cfg = HtmlConfig::default();
+        cfg.background = "#080808".to_string();
+        cfg.colors.test = "#FFD4AA".to_string();
+        cfg.colors.file = "#89B4FA".to_string(); // mismo que el preset, distinto en mayúsculas
+        let pinned = cfg.pinned();
+        assert_eq!(pinned.background.as_deref(), Some("#080808"));
+        assert_eq!(pinned.colors.get("test").map(String::as_str), Some("#FFD4AA"));
+        assert!(!pinned.colors.contains_key("file"));
+    }
 }

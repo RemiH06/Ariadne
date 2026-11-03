@@ -13,33 +13,46 @@ description = "Documentación generada con Ariadne"
 formats = ["html", "pdf"]
 dir = "./docs"
 
+# theme:
+#   "auto"  (default) Embebido en un <iframe> del mismo origen, toma fondo,
+#           texto y acento de la página anfitriona y la sigue si cambia de
+#           tema. Suelto, sigue el claro/oscuro del sistema.
+#   "dark" / "light"  Preset fijo, ignora al anfitrión.
+# Los colores de categoría (abajo) se derivan del acento. Cualquier campo
+# que escribas con un valor propio queda fijo y gana sobre todo lo demás;
+# dejarlos comentados es lo normal.
+#
+# El anfitrión puede dictar los colores sin ambigüedad con variables CSS en
+# el <iframe> o un ancestro: --ariadne-bg, --ariadne-text, --ariadne-accent,
+# --ariadne-line. Si es de otro origen, con postMessage:
+#   iframe.contentWindow.postMessage({ type: "ariadne:theme", bg, text, accent }, "*")
 [output.html]
-theme = "dark"
-background = "#1e1e2e"
-link_color = "#585b70"
-text_color = "#cdd6f4"
+theme = "auto"
+# background = "#1e1e2e"
+# link_color = "#585b70"
+# text_color = "#cdd6f4"
 
 # Colores por NodeType (default/directory/file/...) y por categoría de
 # archivo (test/config/docs/styles/markup/script). La categoría manda sobre
 # el tipo cuando aplica: un .py de test se pinta con `test`, no con `file`.
 # El ícono de cada archivo ya dice el lenguaje, el color está para decir
 # algo que el ícono no dice (¿es un test? ¿config?).
-[output.html.colors]
-default   = "#89b4fa"
-directory = "#f9e2af"
-file      = "#89b4fa"
-class     = "#a6e3a1"
-object    = "#94e2d5"
-attribute = "#f5c2e7"
-method    = "#89dceb"
-library   = "#40c057"
-import    = "#f5e0dc"
-test      = "#f38ba8"
-config    = "#a6adc8"
-docs      = "#cba6f7"
-styles    = "#f2cdcd"
-markup    = "#eba0ac"
-script    = "#fab387"
+# [output.html.colors]
+# default   = "#89b4fa"
+# directory = "#f9e2af"
+# file      = "#89b4fa"
+# class     = "#a6e3a1"
+# object    = "#94e2d5"
+# attribute = "#f5c2e7"
+# method    = "#89dceb"
+# library   = "#40c057"
+# import    = "#f5e0dc"
+# test      = "#f38ba8"
+# config    = "#a6adc8"
+# docs      = "#cba6f7"
+# styles    = "#f2cdcd"
+# markup    = "#eba0ac"
+# script    = "#fab387"
 
 [output.html.icons]
 enabled = true

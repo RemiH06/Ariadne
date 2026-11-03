@@ -38,6 +38,7 @@ Ariadne, con su propio diagrama incrustado como forma de navegar.
 + 15 lenguajes: referencias entre archivos, clases/métodos/atributos, dependencias declaradas
 + Autor y fecha de git por archivo, colorear por antigüedad, "ver historial", link a documentación propia
 + Exporta a PDF/LaTeX/RTF/XML vía Pandoc, desde el mismo grafo
++ Se viste con la paleta de la página que lo embebe, en claro u oscuro
 - No es un parser AST real: es heurística de texto, se rompe con macros o metaprogramación poco convencional
 - No hace blame línea por línea todavía: usa "ver historial" o abre el archivo directo
 ```
@@ -101,6 +102,12 @@ y comentada de cada sección (`[project]`, `[output]`,
 `[output.html.colors]`, `[filters]`, `[ignore]`, `[[docs.pages]]`). Lo más
 relevante:
 
+- **`[output.html] theme`**: `"auto"` (default) toma la paleta de la
+  página que embebe el diagrama en un `<iframe>` (fondo, texto y acento) y
+  la sigue si esa página cambia de tema; suelto, sigue el claro/oscuro del
+  sistema. Los colores de categoría se derivan del acento. Lo que fijes a
+  mano en `[output.html]`/`[output.html.colors]` siempre gana. `"dark"` y
+  `"light"` dejan un preset fijo.
 - **`[filters]`**: qué se oculta por defecto (generados, extensiones,
   rutas), también ajustable en vivo desde el panel del diagrama.
 - **`[[docs.pages]]`**: conecta un nodo del grafo a una URL propia. El nodo

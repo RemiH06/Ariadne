@@ -26,7 +26,8 @@ pub struct GenerateArgs {
     #[arg(long, value_delimiter = ',')]
     pub formats: Option<Vec<String>>,
 
-    /// Preset de paleta para el HTML: "light" o "dark"
+    /// Tema del HTML: "auto" (toma los colores de la página que lo embebe, o
+    /// claro/oscuro según el sistema), "light" o "dark"
     #[arg(long)]
     pub theme: Option<String>,
 
@@ -144,6 +145,10 @@ fn apply_overrides(cfg: &mut AriadneConfig, args: &GenerateArgs) {
     if let Some(theme) = &args.theme {
         cfg.output.html = match theme.as_str() {
             "light" => HtmlConfig::light_preset(),
+            "dark" => HtmlConfig {
+                theme: "dark".to_string(),
+                ..HtmlConfig::default()
+            },
             _ => HtmlConfig::default(),
         };
     }

@@ -20,7 +20,7 @@ ariadne generate <ruta-al-proyecto> --out <dir-salida> --title "Nombre"
 Flags útiles: `--formats html,pdf,xml,rtf,latex` (default: lo que diga
 `conf.ariadne`, o `html`), `--config <archivo>` (default: busca
 `conf.ariadne` en el directorio actual), `--max-depth N`,
-`--hide-generated`, `--theme light|dark`.
+`--hide-generated`, `--theme auto|light|dark` (auto, el default, toma los colores de la página que embebe el diagrama).
 
 Sin ningún flag ni `conf.ariadne`, `ariadne generate .` ya genera algo
 razonable con defaults.

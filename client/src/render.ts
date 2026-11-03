@@ -8,6 +8,7 @@ import "d3-transition";
 import { zoom, zoomIdentity, type D3ZoomEvent } from "d3-zoom";
 import type { RefEdge } from "./data.js";
 import { DIRECTION_VECTORS, type LayoutMode, type Vec2 } from "./layout.js";
+import { mix, type Palette } from "./theme.js";
 import type { Graph, GraphNode, RenderConfig, TreeNode } from "./types.js";
 
 const LINE_COUNT_CAP = 2000; // debe coincidir con extractor::classify::LINE_COUNT_CAP
@@ -34,6 +35,9 @@ const LAYOUT_TRANSITION_NAME = "ariadne-layout"; // nombrada para que un render 
 const DIMMED_OPACITY = 0.18; // opacidad de los nodos no relacionados al enfocar uno
 const STAR_BADGE_SIZE = 13 * NODE_SCALE; // tamaño del badge de "tiene documentación"
 const STAR_BADGE_INSET = 3 * NODE_SCALE; // separación del badge respecto al borde de la figura
+const NODE_FILL_TINT = 0.2; // cuánto color de categoría lleva el relleno (el resto es el fondo): cámaras de vidrio teñido, no bloques sólidos
+const THREAD_DRAW_MS = 700; // el hilo de las referencias enfocadas se dibuja de punta a punta en este tiempo
+const MAX_AGE_FADE = 0.6; // fracción máxima hacia el fondo para el archivo más viejo al "colorear por antigüedad"
 
 interface BoxGeom {
   width: number;
@@ -139,6 +143,9 @@ export class DiagramRenderer {
   private viewport: Selection<SVGGElement, unknown, null, undefined>;
   private readonly config: RenderConfig;
   private readonly callbacks: RenderCallbacks;
+  /** Paleta ya resuelta (ver theme.ts): puede cambiar en vivo si el
+   * anfitrión cambia de tema, por eso no se lee de `config`. */
+  private palette: Palette;
   private readonly zoomBehavior = zoom<SVGSVGElement, unknown>().scaleExtent([0.05, 8]);
   private direction: LayoutMode = "left-right";
   private lastTree: TreeNode | null = null;
@@ -156,10 +163,14 @@ export class DiagramRenderer {
    * dónde "aparece" un nodo que no existía antes (desde su padre). Vacío
    * en el primer render, que por eso sale instantáneo. */
   private lastPositionById = new Map<string, Vec2>();
+  /** Último nodo cuyo hilo ya se animó, para no volver a dibujarlo en cada
+   * repintado mientras siga enfocado. */
+  private lastDrawnFocus: string | null = null;
 
-  constructor(svgEl: SVGSVGElement, config: RenderConfig, callbacks: RenderCallbacks) {
+  constructor(svgEl: SVGSVGElement, config: RenderConfig, palette: Palette, callbacks: RenderCallbacks) {
     this.svg = select(svgEl);
     this.config = config;
+    this.palette = palette;
     this.callbacks = callbacks;
 
     this.viewport = this.svg.append("g").attr("class", "ariadne-viewport");
@@ -173,6 +184,15 @@ export class DiagramRenderer {
     this.svg.on("click", (event: MouseEvent) => {
       if (event.target === svgEl) this.setFocusedNode(null);
     });
+  }
+
+  /** Click o Enter/Espacio sobre un nodo: las carpetas se colapsan o
+   * expanden; las hojas no tienen nada que colapsar, así que enfocan sus
+   * referencias directas (imports entrantes/salientes). */
+  private activate(d: HierarchyNode<TreeNode>): void {
+    const node = this.graphNode(d);
+    if (this.hasChildren(d)) this.callbacks.onToggleCollapse(node.id);
+    else this.setFocusedNode(node.id);
   }
 
   /** Resalta las referencias directas (entrantes y salientes) de un nodo,
@@ -201,6 +221,13 @@ export class DiagramRenderer {
       if (ts > newest) newest = ts;
     }
     this.ageRange = Number.isFinite(oldest) && Number.isFinite(newest) ? { oldest, newest } : null;
+  }
+
+  /** Cambia la paleta (el anfitrión pasó a claro/oscuro, por ejemplo) y
+   * repinta sin mover nada de lugar. */
+  setPalette(palette: Palette): void {
+    this.palette = palette;
+    if (this.lastTree) this.render(this.lastTree, this.lastRefEdges);
   }
 
   setColorByAge(enabled: boolean): void {
@@ -272,9 +299,12 @@ export class DiagramRenderer {
         .append("g")
         .attr("class", "ariadne-links")
         .attr("fill", "none")
-        .attr("stroke", this.config.html.link_color)
-        .attr("stroke-width", 1.5);
+        .attr("stroke-width", 1.5)
+        .attr("stroke-linecap", "round");
     }
+    // Fuera del `if`: la capa persiste entre renders pero la paleta puede
+    // haber cambiado desde que se creó.
+    linkLayer.attr("stroke", this.palette.line);
     let nodeLayer = this.viewport.select<SVGGElement>(".ariadne-nodes");
     if (nodeLayer.empty()) {
       nodeLayer = this.viewport.append("g").attr("class", "ariadne-nodes");
@@ -309,18 +339,23 @@ export class DiagramRenderer {
       .attr("class", "ariadne-node")
       .style("cursor", "pointer")
       .style("opacity", 0)
-      .on("click", (_event: MouseEvent, d: HierarchyNode<TreeNode>) => {
-        const node = this.graphNode(d);
-        if (this.hasChildren(d)) {
-          this.callbacks.onToggleCollapse(node.id);
-        } else {
-          // las hojas no tienen nada que colapsar — el click enfoca sus
-          // referencias directas (imports entrantes/salientes) en su lugar.
-          this.setFocusedNode(node.id);
-        }
+      // Cada nodo es un botón de teclado (Tab + Enter/Espacio) con su
+      // anillo de foco propio (ver .ariadne-node:focus-visible en el CSS).
+      .attr("tabindex", 0)
+      .attr("role", "button")
+      .on("click", (_event: MouseEvent, d: HierarchyNode<TreeNode>) => this.activate(d))
+      .on("keydown", (event: KeyboardEvent, d: HierarchyNode<TreeNode>) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        this.activate(d);
       });
 
     const nodeGroups = nodeGroupsEnter.merge(nodeJoin as never);
+    nodeGroups.attr("aria-label", (d) => {
+      const node = this.graphNode(d);
+      if (!this.hasChildren(d)) return `${node.label}: ver referencias`;
+      return `${node.label}: ${d.children ? "colapsar" : "expandir"}`;
+    });
     // El contenido interno (forma/ícono/texto) se reconstruye desde cero en
     // cada render — es barato, y así no hay que actualizar cada pieza por
     // separado; lo único que se anima es la posición/opacidad del grupo
@@ -332,7 +367,7 @@ export class DiagramRenderer {
       .append("text")
       .attr("class", "ariadne-node-label")
       .attr("dy", "0.32em")
-      .style("font", `${FONT_SIZE}px system-ui, sans-serif`)
+      .style("font", `500 ${FONT_SIZE}px var(--ariadne-font)`)
       .text((d) => this.graphNode(d).label);
 
     // Truncar con elipsis las etiquetas larguísimas: sin esto, un solo
@@ -480,9 +515,10 @@ export class DiagramRenderer {
       }
       shape
         .attr("class", "ariadne-node-box")
-        .attr("fill", this.colorFor(node))
-        .attr("stroke", this.config.html.background)
-        .attr("stroke-width", 1.5 * NODE_SCALE);
+        .attr("fill", mix(this.colorFor(node), this.palette.bg, 1 - NODE_FILL_TINT))
+        .attr("stroke", this.colorFor(node));
+      // El grosor del contorno vive en el CSS (.ariadne-node-box), no aquí:
+      // así :hover y :focus-visible pueden engrosarlo sin JS.
 
       // El tooltip vive acá (sobre la forma, que sí recibe eventos de
       // mouse) y no sobre el texto — ver comentario en el Paso 1.
@@ -511,7 +547,7 @@ export class DiagramRenderer {
       // El "lomo" del libro: un par de líneas verticales cerca del borde
       // izquierdo, para distinguir de un archivo/rectángulo cualquiera.
       if (kind === "book") {
-        const spineStroke = contrastTextColor(this.colorFor(node));
+        const spineStroke = this.colorFor(node);
         for (const frac of [0.16, 0.24]) {
           group
             .insert("line", "text")
@@ -521,7 +557,7 @@ export class DiagramRenderer {
             .attr("y2", geom.height / 2 - 3 * NODE_SCALE)
             .attr("stroke", spineStroke)
             .attr("stroke-width", 1.2 * NODE_SCALE)
-            .attr("opacity", 0.45);
+            .attr("opacity", 0.7);
         }
       }
     });
@@ -562,8 +598,8 @@ export class DiagramRenderer {
       // contrastar con el fondo) más un halo — un stroke grueso del color
       // de fondo pintado detrás del fill — así el texto se lee igual de
       // bien sobre la figura que sobre la página, sin depender de blending.
-      .attr("fill", this.config.html.text_color)
-      .attr("stroke", this.config.html.background)
+      .attr("fill", this.palette.text)
+      .attr("stroke", this.palette.bg)
       .attr("stroke-width", TEXT_HALO_WIDTH)
       .style("paint-order", "stroke")
       .style("stroke-linejoin", "round");
@@ -592,7 +628,7 @@ export class DiagramRenderer {
       // contraste contra el relleno de la carpeta.
       .attr("color", (d) => {
         const node = this.graphNode(d);
-        return node.node_type === "directory" ? contrastTextColor(this.colorFor(node)) : null;
+        return node.node_type === "directory" ? this.colorFor(node) : null;
       });
 
     // Mismo criterio de animación que los nodos: los links que sobreviven
@@ -619,10 +655,11 @@ export class DiagramRenderer {
         .insert("g", ".ariadne-nodes")
         .attr("class", "ariadne-ref-links")
         .attr("fill", "none")
-        .attr("stroke", this.config.html.colors.default)
+        .attr("stroke", this.palette.accent)
         .attr("stroke-width", 1.3)
-        .attr("stroke-dasharray", "5 3")
-        .attr("opacity", 0.65);
+        .attr("stroke-dasharray", "2 6")
+        .attr("stroke-linecap", "round")
+        .attr("opacity", 0.55);
 
       refLayer
         .selectAll("path")
@@ -653,16 +690,42 @@ export class DiagramRenderer {
         .append("g")
         .attr("class", "ariadne-focus-links")
         .attr("fill", "none")
-        .attr("stroke", this.config.html.colors.default)
-        .attr("stroke-width", 2)
+        .attr("stroke", this.palette.accent)
+        .attr("stroke-width", 2.5)
+        .attr("stroke-linecap", "round")
         .attr("marker-end", "url(#arrow-focus)");
 
       const related = refEdges.filter((e) => e.source === this.focusedId || e.target === this.focusedId);
-      focusLayer
-        .selectAll("path")
+      const threads = focusLayer
+        .selectAll<SVGPathElement, RefEdge>("path")
         .data(related)
         .join("path")
         .attr("d", (edge) => this.refEdgePath(edge, positionById));
+      // El hilo: cada referencia se dibuja de punta a punta desde el nodo
+      // de origen. Solo cuando el foco es nuevo (no en cada repintado
+      // mientras sigue enfocado) y nunca con movimiento reducido. La flecha
+      // se esconde hasta que el trazo llega, si no aparecería flotando.
+      const focusIsNew = this.focusedId !== this.lastDrawnFocus;
+      this.lastDrawnFocus = this.focusedId;
+      if (focusIsNew && !prefersReducedMotion()) {
+        threads.each(function () {
+          const path = this as SVGPathElement;
+          const length = path.getTotalLength();
+          if (!length) return;
+          path.style.strokeDasharray = `${length}`;
+          path.style.strokeDashoffset = `${length}`;
+          path.setAttribute("marker-end", "none");
+          path.getBoundingClientRect(); // fija el estado inicial antes de la transición
+          path.style.transition = `stroke-dashoffset ${THREAD_DRAW_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+          path.style.strokeDashoffset = "0";
+          setTimeout(() => {
+            path.style.strokeDasharray = "";
+            path.setAttribute("marker-end", "url(#arrow-focus)");
+          }, THREAD_DRAW_MS);
+        });
+      }
+    } else {
+      this.lastDrawnFocus = null;
     }
 
     this.lastPositionById = new Map(positioned.map((p) => [this.graphNode(p.hnode).id, p.center]));
@@ -970,16 +1033,18 @@ export class DiagramRenderer {
    * el ícono no dice — y solo cae al color por `node_type` cuando el
    * archivo no cae en ninguna categoría reconocida. */
   private colorFor(node: GraphNode): string {
-    const colors = this.config.html.colors as unknown as Record<string, string>;
+    const colors = this.palette.colors as unknown as Record<string, string>;
     const category = node.metadata.category;
     const base = category && colors[category] ? colors[category] : (colors[node.node_type] ?? colors.default);
     return this.applyAgeTint(base, node);
   }
 
-  /** "Colorear por antigüedad": aclara el color base (en HSL, no un canal
-   * aparte) proporcional a qué tan viejo es el último commit del nodo,
-   * relativo al rango de fechas de todo el grafo — más claro = más viejo.
-   * Sin dato de fecha, o con el toggle apagado, devuelve el color tal cual. */
+  /** "Colorear por antigüedad": desvanece el color base hacia el fondo
+   * (mezcla en OKLab) proporcional a qué tan viejo es el último commit del
+   * nodo, relativo al rango de fechas de todo el grafo: más tenue = más
+   * viejo. Hacia el fondo y no "más claro" para que funcione igual en tema
+   * claro y oscuro. Sin dato de fecha, o con el toggle apagado, devuelve el
+   * color tal cual. */
   private applyAgeTint(base: string, node: GraphNode): string {
     if (!this.colorByAge || !this.ageRange || !node.metadata.last_modified) return base;
     const ts = Date.parse(node.metadata.last_modified);
@@ -987,7 +1052,7 @@ export class DiagramRenderer {
     const { oldest, newest } = this.ageRange;
     if (oldest === newest) return base;
     const ageT = clamp((newest - ts) / (newest - oldest), 0, 1);
-    return lightenHex(base, ageT * MAX_AGE_LIGHTEN);
+    return mix(base, this.palette.bg, ageT * MAX_AGE_FADE);
   }
 
   private fitToViewport(positioned: PositionedNode[]): void {
@@ -1103,64 +1168,12 @@ export function formatRelativeDate(iso: string): string {
   return years === 1 ? "hace 1 año" : `hace ${years} años`;
 }
 
-const MAX_AGE_LIGHTEN = 0.16; // fracción máxima que se suma a la luminosidad (HSL) del archivo más viejo
-const MAX_LIGHTNESS = 0.8; // tope para no llegar a un color deslavado con el archivo más viejo del grafo
-
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** Aclara `hex` sumándole `amount` a su luminosidad HSL (con tope
- * `MAX_LIGHTNESS`) — usado por "colorear por antigüedad" para derivar un
- * tono más claro del color de categoría existente, sin hardcodear una
- * rampa de colores por paleta. Devuelve `hex` tal cual si no es un hex
- * `#rrggbb` válido. */
-function lightenHex(hex: string, amount: number): string {
-  const hsl = hexToHsl(hex);
-  if (!hsl) return hex;
-  return hslToHex(hsl.h, hsl.s, Math.min(MAX_LIGHTNESS, hsl.l + amount));
-}
-
-function hexToHsl(hex: string): { h: number; s: number; l: number } | null {
-  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!match) return null;
-  const r = parseInt(match[1].slice(0, 2), 16) / 255;
-  const g = parseInt(match[1].slice(2, 4), 16) / 255;
-  const b = parseInt(match[1].slice(4, 6), 16) / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  if (max === min) return { h: 0, s: 0, l };
-  const d = max - min;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h: number;
-  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-  else if (max === g) h = (b - r) / d + 2;
-  else h = (r - g) / d + 4;
-  return { h: h / 6, s, l };
-}
-
-function hslToHex(h: number, s: number, l: number): string {
-  const toHex = (v: number) =>
-    Math.round(clamp(v, 0, 1) * 255)
-      .toString(16)
-      .padStart(2, "0");
-  if (s === 0) {
-    const v = toHex(l);
-    return `#${v}${v}${v}`;
-  }
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  const hueToChannel = (t0: number): number => {
-    let t = t0;
-    if (t < 0) t += 1;
-    if (t > 1) t -= 1;
-    if (t < 1 / 6) return p + (q - p) * 6 * t;
-    if (t < 1 / 2) return q;
-    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-    return p;
-  };
-  return `#${toHex(hueToChannel(h + 1 / 3))}${toHex(hueToChannel(h))}${toHex(hueToChannel(h - 1 / 3))}`;
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
 /** Recorta `label` con "…" hasta que quepa en `maxWidth`, midiendo con
@@ -1202,15 +1215,4 @@ function boxExitDistance(geom: BoxGeom, dir: Vec2): number {
   if (dir.x !== 0) candidates.push(halfW / Math.abs(dir.x));
   if (dir.y !== 0) candidates.push(halfH / Math.abs(dir.y));
   return Math.min(...candidates);
-}
-
-/** Luminancia relativa aproximada para elegir texto negro o blanco legible
- * sobre el color de fondo de la caja, sin importar la paleta configurada. */
-function contrastTextColor(hex: string): string {
-  const clean = hex.replace("#", "");
-  const r = parseInt(clean.substring(0, 2), 16) / 255;
-  const g = parseInt(clean.substring(2, 4), 16) / 255;
-  const b = parseInt(clean.substring(4, 6), 16) / 255;
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return luminance > 0.55 ? "#111111" : "#f5f5f5";
 }

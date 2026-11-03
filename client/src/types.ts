@@ -119,10 +119,21 @@ export interface FilterDefaults {
   hide_paths: string[];
 }
 
+/** Campos que el usuario fijó a mano en conf.ariadne (o con `--bg`): los
+ * que difieren de los presets. Ganan sobre el tema del anfitrión y sobre
+ * la paleta derivada; lo que no viene aquí se calcula en `theme.ts`. */
+export interface PinnedColors {
+  background?: string;
+  text_color?: string;
+  link_color?: string;
+  colors: Partial<ColorsConfig>;
+}
+
 export interface RenderConfig {
   title: string;
   html: HtmlRenderConfig;
   filters: FilterDefaults;
+  pinned?: PinnedColors;
 }
 
 /** Nodo del árbol anidado que consume d3-hierarchy (reconstruido desde el Graph plano). */

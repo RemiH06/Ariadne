@@ -2,9 +2,10 @@ import { buildFilteredTree, collectVisibleIds, getVisibleReferenceEdges, readEmb
 import { initFilterControls } from "./filters-ui.js";
 import { LAYOUT_MODES, type LayoutMode } from "./layout.js";
 import { DiagramRenderer, formatRelativeDate } from "./render.js";
+import { applyCssVars, resolvePalette, watchTheme } from "./theme.js";
 import type { Graph, GraphNode, RenderConfig } from "./types.js";
 
-const NO_SELECTION_LABEL = "Haz clic en un nodo para ver su información.";
+const NO_SELECTION_LABEL = "Haz clic en un archivo para seguir su hilo: sus referencias se marcan en el diagrama.";
 
 /** Actualiza el contenido del panel de "Nodo seleccionado" (su propio panel
  * a la derecha, con pestaña independiente, no se muestra ni se oculta según
@@ -21,6 +22,7 @@ function updateSelectionPanel(node: GraphNode | null): void {
   historyList.hidden = true;
   historyList.replaceChildren();
 
+  label.classList.toggle("ariadne-empty", !node);
   if (!node) {
     label.textContent = NO_SELECTION_LABEL;
     gotoDocsLink.hidden = true;
@@ -65,6 +67,13 @@ function main(): void {
   const svgEl = document.getElementById("ariadne-svg") as SVGSVGElement | null;
   if (!svgEl) throw new Error("no se encontró #ariadne-svg");
 
+  // Paleta primero: el CSS de paneles y leyenda lee estas variables y el
+  // renderer mide y pinta con ellas, así que tienen que existir antes del
+  // primer render (el script corre antes del primer pintado, sin parpadeo).
+  const palette = resolvePalette(config, null);
+  applyCssVars(palette);
+
+  let setSelectionCollapsed: (value: boolean) => void = () => {};
   const collapsed = new Set<string>();
   let filterState: FilterState = {
     hideGenerated: config.filters.hide_generated,
@@ -74,15 +83,22 @@ function main(): void {
     hideMembers: false,
   };
 
-  const renderer = new DiagramRenderer(svgEl, config, {
+  const renderer = new DiagramRenderer(svgEl, config, palette, {
     onToggleCollapse: (nodeId) => {
       if (collapsed.has(nodeId)) collapsed.delete(nodeId);
       else collapsed.add(nodeId);
       rerender();
     },
-    onFocusChange: updateSelectionPanel,
+    onFocusChange: (node) => {
+      updateSelectionPanel(node);
+      if (node) setSelectionCollapsed(false);
+    },
   });
   renderer.setGraph(graph);
+  watchTheme(config, (next) => {
+    applyCssVars(next);
+    renderer.setPalette(next);
+  });
 
   let hasRenderedOnce = false;
   function rerender(): void {
@@ -118,19 +134,26 @@ function main(): void {
   const fitButton = document.getElementById("ariadne-fit-btn");
   fitButton?.addEventListener("click", () => renderer.fit());
 
-  const controlsPanel = document.getElementById("ariadne-controls");
-  const controlsToggle = document.getElementById("ariadne-controls-toggle");
-  controlsToggle?.addEventListener("click", () => {
-    const collapsed = controlsPanel?.classList.toggle("ariadne-collapsed");
-    controlsToggle.textContent = collapsed ? "▸" : "◂";
-  });
-
-  const selectionPanel = document.getElementById("ariadne-selection-panel");
-  const selectionToggle = document.getElementById("ariadne-selection-toggle");
-  selectionToggle?.addEventListener("click", () => {
-    const collapsed = selectionPanel?.classList.toggle("ariadne-collapsed");
-    selectionToggle.textContent = collapsed ? "◂" : "▸";
-  });
+  // Bajo el breakpoint de paneles laterales (ver el @media en template.rs)
+  // los paneles flotan encima del grafo. Embebido en un iframe angosto (el
+  // caso normal en un sitio de documentación) los controles arrancan
+  // cerrados; el panel de selección arranca cerrado siempre que flote,
+  // porque vacío no dice nada, y se abre solo al seleccionar un nodo.
+  const floating = window.innerWidth < 1300;
+  const panelControls = (panelId: string, toggleId: string, startCollapsed: boolean) => {
+    const panel = document.getElementById(panelId);
+    const toggle = document.getElementById(toggleId);
+    if (!panel || !toggle) return (_: boolean) => {};
+    const setCollapsed = (value: boolean) => {
+      panel.classList.toggle("ariadne-collapsed", value);
+      toggle.setAttribute("aria-expanded", String(!value));
+    };
+    setCollapsed(startCollapsed);
+    toggle.addEventListener("click", () => setCollapsed(!panel.classList.contains("ariadne-collapsed")));
+    return setCollapsed;
+  };
+  panelControls("ariadne-controls", "ariadne-controls-toggle", window.innerWidth < 760);
+  setSelectionCollapsed = panelControls("ariadne-selection-panel", "ariadne-selection-toggle", floating);
 
   const showRefsInput = document.getElementById("ariadne-filter-show-refs") as HTMLInputElement | null;
   showRefsInput?.addEventListener("change", () => {
@@ -145,7 +168,9 @@ function main(): void {
   const directionButtons = document.querySelectorAll<HTMLButtonElement>("[data-direction]");
   const setActiveDirectionButton = (direction: LayoutMode) => {
     directionButtons.forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.direction === direction);
+      const active = btn.dataset.direction === direction;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
     });
   };
   directionButtons.forEach((btn) => {
