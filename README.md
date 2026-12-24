@@ -1,6 +1,6 @@
-![Built with Love](https://forthebadge.com/images/badges/built-with-love.svg)
-![Uses Git](https://forthebadge.com/images/badges/uses-git.svg)
-![Made with Rust](https://forthebadge.com/images/badges/made-with-rust.svg)
+![Built with Love](https://raw.githubusercontent.com/RemiH06/ReadMyWidgets/main/badges/built-with-love.svg)
+![Uses Git](https://raw.githubusercontent.com/RemiH06/ReadMyWidgets/main/badges/uses-git.svg)
+![Made with Rust](https://raw.githubusercontent.com/RemiH06/ReadMyWidgets/main/badges/made-with-rust.svg)
 
 ```
  █████╗ ██████╗ ██╗ █████╗ ██████╗ ███╗   ██╗███████╗
